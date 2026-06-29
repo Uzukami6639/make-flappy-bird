@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Flappy Bird Modern</title>
+    <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.3.1",
+        "react/jsx-runtime": "https://esm.sh/react@18.3.1/jsx-runtime",
+        "react-dom": "https://esm.sh/react-dom@18.3.1",
+        "react-dom/client": "https://esm.sh/react-dom@18.3.1/client",
+        "framer-motion": "https://esm.sh/framer-motion@11.11.11?external=react,react-dom",
+        "lucide-react": "https://esm.sh/lucide-react@0.454.0?external=react,react-dom"
+      }
+    }
+    </script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;800&display=swap');
+        body {
+            font-family: 'Plus Jakarta Sans', sans-serif;
+            background-color: #0f172a;
+            margin: 0;
+            overflow: hidden;
+            touch-action: manipulation;
+        }
+        canvas {
+            display: block;
+            touch-action: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module" data-presets="react">
+        import React, { useState, useEffect, useRef, useCallback } from "react";
+        import { createRoot } from "react-dom/client";
+        import { motion, AnimatePresence } from "framer-motion";
+        import { Trophy, Play, RotateCcw, Medal } from "lucide-react";
+
+        const CANVAS_WIDTH = 400;
+        const CANVAS_HEIGHT = 600;
+        const GRAVITY = 0.25;
+        const JUMP = -4.5;
+        const PIPE_SPEED = 2.5;
+        const PIPE_SPAWN_RATE = 100; // frames
+        const PIPE_WIDTH = 60;
+        const PIPE_GAP = 160;
+        const BIRD_SIZE = 34;
+
+        const FlappyBird = () => {
+            const canvasRef = useRef(null);
+            const [gameState, setGameState] = useState('START'); // START, PLAYING, GAME_OVER
+            const [score, setScore] = useState(0);
+            const [highScore, setHighScore] = useState(0);
+            const [canRestart, setCanRestart] = useState(false);
+            
+            const stateRef = useRef({
+                bird: { y: CANVAS_HEIGHT / 2, velocity: 0, rotation: 0 },
+                pipes: [],
+                frame: 0,
+                score: 0,
+                isDead: false
+            });
+
+            // Fetch high score on mount
+            useEffect(() => {
+                fetch('./api/high-score')
+                    .then(r => r.json())
+                    .then(data => setHighScore(data.score))
+                    .catch(() => {});
+            }, []);
+
+            const updateHighScore = async (newScore) => {
+                try {
+                    const res = await fetch('./api/high-score', {
+                        method: 'POST',
+                        body: JSON.stringify({ score: newScore }),
+                        headers: { 'Content-Type': 'application/json' }
+                    });
+                    const data = await res.json();
+                    if (data.updated) setHighScore(data.score);
+                } catch (e) {}
+            };
+
+            const resetGame = () => {
+                stateRef.current = {
+                    bird: { y: CANVAS_HEIGHT / 2, velocity: 0, rotation: 0 },
+                    pipes: [],
+                    frame: 0,
+                    score: 0,
+                    isDead: false
+                };
+                setScore(0);
+                setGameState('PLAYING');
+            };
+
+            const flap = useCallback(() => {
+                if (gameState === 'START') {
+                    resetGame();
+                } else if (gameState === 'PLAYING') {
+                    stateRef.current.bird.velocity = JUMP;
+                } else if (gameState === 'GAME_OVER') {
+                    // Delay reset slightly to prevent accidental double tap
+                }
+            }, [gameState]);
+
+            useEffect(() => {
+                const handleKeyDown = (e) => {
+                    if (e.code === 'Space' || e.code === 'ArrowUp') {
+                        flap();
+                        e.preventDefault();
+                    }
+                };
+                window.addEventListener('keydown', handleKeyDown);
+                return () => window.removeEventListener('keydown', handleKeyDown);
+            }, [flap]);
+
+            useEffect(() => {
+                const canvas = canvasRef.current;
+                const ctx = canvas.getContext('2d');
+                let animationFrameId;
+
+                const draw = () => {
+                    const state = stateRef.current;
+                    
+                    // Background
+                    const gradient = ctx.createLinearGradient(0, 0, 0, CANVAS_HEIGHT);
+                    gradient.addColorStop(0, '#7dd3fc'); // Sky blue
+                    gradient.addColorStop(1, '#bae6fd');
+                    ctx.fillStyle = gradient;
+                    ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+                    // Decorative Clouds (simple)
+                    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+                    for (let i = 0; i < 3; i++) {
+                        const x = (state.frame * 0.5 + i * 200) % (CANVAS_WIDTH + 100) - 50;
+                        ctx.beginPath();
+                        ctx.arc(x, 100 + i * 50, 30, 0, Math.PI * 2);
+                        ctx.arc(x + 20, 110 + i * 50, 25, 0, Math.PI * 2);
+                        ctx.arc(x - 20, 110 + i * 50, 25, 0, Math.PI * 2);
+                        ctx.fill();
+                    }
+
+                    // Update physics if playing
+                    if (gameState === 'PLAYING') {
+                        state.frame++;
+                        state.bird.velocity += GRAVITY;
+                        state.bird.y += state.bird.velocity;
+                        state.bird.rotation = Math.min(Math.PI / 4, Math.max(-Math.PI / 4, (state.bird.velocity * 0.1)));
+
+                        // Spawn pipes
+                        if (state.frame % PIPE_SPAWN_RATE === 0) {
+                            const minPipeHeight = 50;
+                            const maxPipeHeight = CANVAS_HEIGHT - PIPE_GAP - minPipeHeight;
+                            const topHeight = Math.floor(Math.random() * (maxPipeHeight - minPipeHeight + 1)) + minPipeHeight;
+                            state.pipes.push({ x: CANVAS_WIDTH, topHeight, passed: false });
+                        }
+
+                        // Update pipes
+                        state.pipes.forEach(pipe => {
+                            pipe.x -= PIPE_SPEED;
+                            
+                            // Score check
+                            if (!pipe.passed && pipe.x + PIPE_WIDTH < CANVAS_WIDTH / 4) {
+                                pipe.passed = true;
+                                state.score++;
+                                setScore(state.score);
+                            }
+                        });
+
+                        // Filter off-screen pipes
+                        state.pipes = state.pipes.filter(pipe => pipe.x + PIPE_WIDTH > -100);
+
+                        // Collision detection
+                        const birdRect = {
+                            x: CANVAS_WIDTH / 4 - BIRD_SIZE / 2 + 5,
+                            y: state.bird.y - BIRD_SIZE / 2 + 5,
+                            w: BIRD_SIZE - 10,
+                            h: BIRD_SIZE - 10
+                        };
+
+                        if (state.bird.y + BIRD_SIZE / 2 > CANVAS_HEIGHT || state.bird.y - BIRD_SIZE / 2 < 0) {
+                            state.isDead = true;
+                        }
+
+                        state.pipes.forEach(pipe => {
+                            if (
+                                birdRect.x < pipe.x + PIPE_WIDTH &&
+                                birdRect.x + birdRect.w > pipe.x &&
+                                (birdRect.y < pipe.topHeight || birdRect.y + birdRect.h > pipe.topHeight + PIPE_GAP)
+                            ) {
+                                state.isDead = true;
+                            }
+                        });
+
+                        if (state.isDead) {
+                            setGameState('GAME_OVER');
+                            setCanRestart(false);
+                            setTimeout(() => setCanRestart(true), 800);
+                            updateHighScore(state.score);
+                        }
+                    }
+
+                    // Draw Pipes
+                    state.pipes.forEach(pipe => {
+                        // Top Pipe
+                        ctx.fillStyle = '#22c55e';
+                        ctx.shadowBlur = 10;
+                        ctx.shadowColor = 'rgba(0,0,0,0.1)';
+                        
+                        // Rounded ends for pipes
+                        ctx.beginPath();
+                        ctx.roundRect(pipe.x, 0, PIPE_WIDTH, pipe.topHeight, [0, 0, 8, 8]);
+                        ctx.fill();
+                        
+                        // Top Pipe "Cap"
+                        ctx.fillStyle = '#16a34a';
+                        ctx.fillRect(pipe.x - 4, pipe.topHeight - 20, PIPE_WIDTH + 8, 20);
+
+                        // Bottom Pipe
+                        ctx.fillStyle = '#22c55e';
+                        ctx.beginPath();
+                        ctx.roundRect(pipe.x, pipe.topHeight + PIPE_GAP, PIPE_WIDTH, CANVAS_HEIGHT - (pipe.topHeight + PIPE_GAP), [8, 8, 0, 0]);
+                        ctx.fill();
+
+                        // Bottom Pipe "Cap"
+                        ctx.fillStyle = '#16a34a';
+                        ctx.fillRect(pipe.x - 4, pipe.topHeight + PIPE_GAP, PIPE_WIDTH + 8, 20);
+                        
+                        ctx.shadowBlur = 0;
+                    });
+
+                    // Draw Bird
+                    ctx.save();
+                    ctx.translate(CANVAS_WIDTH / 4, state.bird.y);
+                    ctx.rotate(state.bird.rotation);
+                    
+                    // Squish effect based on velocity
+                    const squish = Math.max(0.8, 1 - Math.abs(state.bird.velocity) * 0.02);
+                    ctx.scale(1, squish);
+
+                    // Body shadow
+                    ctx.shadowBlur = 15;
+                    ctx.shadowColor = 'rgba(0,0,0,0.15)';
+                    ctx.beginPath();
+                    ctx.arc(0, 0, BIRD_SIZE / 2, 0, Math.PI * 2);
+                    ctx.fill();
+                    
+                    // Eye
+                    ctx.fillStyle = 'white';
+                    ctx.beginPath();
+                    ctx.arc(BIRD_SIZE / 4, -BIRD_SIZE / 6, BIRD_SIZE / 6, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = 'black';
+                    ctx.beginPath();
+                    ctx.arc(BIRD_SIZE / 3, -BIRD_SIZE / 6, BIRD_SIZE / 12, 0, Math.PI * 2);
+                    ctx.fill();
+                    
+                    // Beak
+                    ctx.fillStyle = '#f97316';
+                    ctx.beginPath();
+                    ctx.moveTo(BIRD_SIZE / 3, 0);
+                    ctx.lineTo(BIRD_SIZE / 1.5, BIRD_SIZE / 8);
+                    ctx.lineTo(BIRD_SIZE / 3, BIRD_SIZE / 4);
+                    ctx.fill();
+                    
+                    ctx.restore();
+
+                    animationFrameId = requestAnimationFrame(draw);
+                };
+
+                draw();
+                return () => cancelAnimationFrame(animationFrameId);
+            }, [gameState]);
+
+            return (
+                <div className="relative w-full h-screen flex items-center justify-center bg-slate-900 overflow-hidden select-none">
+                    <div 
+                        className="relative shadow-2xl rounded-3xl overflow-hidden border-8 border-slate-800"
+                        style={{ width: CANVAS_WIDTH, height: CANVAS_HEIGHT }}
+                        onClick={flap}
+                        onTouchStart={(e) => { e.preventDefault(); flap(); }}
+                    >
+                        <canvas 
+                            ref={canvasRef} 
+                            width={CANVAS_WIDTH} 
+                            height={CANVAS_HEIGHT}
+                        />
+
+                        {/* UI Overlay */}
+                        <AnimatePresence>
+                            {gameState === 'START' && (
+                                <motion.div 
+                                    initial={{ opacity: 0 }}
+                                    animate={{ opacity: 1 }}
+                                    exit={{ opacity: 0 }}
+                                    className="absolute inset-0 bg-black/40 backdrop-blur-sm flex flex-col items-center justify-center text-white text-center p-6"
+                                >
+                                    <motion.div
+                                        animate={{ y: [0, -10, 0] }}
+                                        transition={{ repeat: Infinity, duration: 2 }}
+                                        className="mb-8"
+                                    >
+                                        <div className="w-20 h-20 bg-yellow-400 rounded-full mx-auto mb-4 flex items-center justify-center border-4 border-white shadow-lg">
+                                            <div className="w-4 h-4 bg-black rounded-full translate-x-4 -translate-y-2" />
+                                        </div>
+                                    </motion.div>
+                                    <h1 className="text-4xl font-extrabold mb-2 tracking-tight">FLAPPY MODERN</h1>
+                                    <p className="text-blue-200 mb-8 font-medium">Click or press Space to jump</p>
+                                    <button className="bg-white text-blue-600 px-8 py-3 rounded-2xl font-bold flex items-center gap-2 hover:scale-105 transition-transform active:scale-95">
+                                        <Play fill="currentColor" size={20} /> START GAME
+                                    </button>
+                                </motion.div>
+                            )}
+
+                            {gameState === 'PLAYING' && (
+                                <motion.div 
+                                    initial={{ y: -20, opacity: 0 }}
+                                    animate={{ y: 20, opacity: 1 }}
+                                    className="absolute top-0 left-0 right-0 flex justify-center pointer-events-none"
+                                >
+                                    <span className="text-6xl font-black text-white drop-shadow-lg">{score}</span>
+                                </motion.div>
+                            )}
+
+                            {gameState === 'GAME_OVER' && (
+                                <motion.div 
+                                    initial={{ scale: 0.9, opacity: 0 }}
+                                    animate={{ scale: 1, opacity: 1 }}
+                                    className="absolute inset-0 bg-black/60 backdrop-blur-md flex flex-col items-center justify-center text-white p-8"
+                                >
+                                    <div className="bg-slate-800 p-8 rounded-3xl w-full border border-slate-700 shadow-2xl">
+                                        <h2 className="text-2xl font-bold text-center mb-6 text-red-400">GAME OVER</h2>
+                                        
+                                        <div className="space-y-4 mb-8">
+                                            <div className="flex justify-between items-center p-4 bg-slate-700/50 rounded-2xl">
+                                                <span className="text-slate-400 font-semibold">SCORE</span>
+                                                <span className="text-3xl font-bold">{score}</span>
+                                            </div>
+                                            <div className="flex justify-between items-center p-4 bg-slate-700/50 rounded-2xl">
+                                                <div className="flex items-center gap-2 text-slate-400 font-semibold">
+                                                    <Trophy size={18} className="text-yellow-400" /> BEST
+                                                </div>
+                                                <span className="text-3xl font-bold">{highScore}</span>
+                                            </div>
+                                        </div>
+
+                                        <button 
+                                            onClick={(e) => { e.stopPropagation(); if (canRestart) resetGame(); }}
+                                            className={`w-full py-4 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all active:scale-95 ${
+                                                canRestart ? 'bg-blue-500 hover:bg-blue-600 text-white' : 'bg-slate-700 text-slate-400 cursor-not-allowed'
+                                            }`}
+                                        >
+                                            <RotateCcw size={20} /> {canRestart ? 'PLAY AGAIN' : 'WAIT...'}
+                                        </button>
+                                    </div>
+                                </motion.div>
+                            )}
+                        </AnimatePresence>
+                    </div>
+
+                    {/* Decorative Background Elements */}
+                    <div className="absolute top-10 left-10 text-slate-700/20 select-none pointer-events-none">
+                        <Play size={120} strokeWidth={1} />
+                    </div>
+                    <div className="absolute bottom-10 right-10 text-slate-700/20 select-none pointer-events-none">
+                        <Medal size={120} strokeWidth={1} />
+                    </div>
+                </div>
+            );
+        };
+
+        createRoot(document.getElementById("root")).render(<FlappyBird />);
+    </script>
+</body>
+</html>
